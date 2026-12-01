@@ -7,3 +7,5 @@ last_signals.json
 watcher_state.json
 calendar_cache.json
 schedule/*.plist
+data/
+setups_state.json

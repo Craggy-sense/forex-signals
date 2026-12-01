@@ -4,12 +4,13 @@ on:
   schedule:
     - cron: "*/15 * * * *"   # watcher: every 15 minutes
     - cron: "0 4 * * 1-5"    # morning summary: 07:00 East Africa Time (04:00 UTC), weekdays
+    - cron: "0 21 * * 5"     # weekly setup scorecard: Friday 21:00 UTC
   workflow_dispatch:
     inputs:
       job:
         description: "Which job to run"
         type: choice
-        options: [watcher, morning]
+        options: [watcher, morning, scorecard]
         default: watcher
 
 concurrency:
@@ -40,6 +41,7 @@ jobs:
             last_signals.json
             watcher_state.json
             calendar_cache.json
+            setups_state.json
           key: alert-state-${{ github.run_id }}
           restore-keys: alert-state-
 
@@ -49,9 +51,15 @@ jobs:
           python telegram_alerts.py
           python watcher.py --digest
 
-      - name: Watcher
-        if: github.event.schedule != '0 4 * * 1-5' && inputs.job != 'morning'
-        run: python watcher.py
+      - name: Watcher and setup alerts
+        if: github.event.schedule != '0 4 * * 1-5' && github.event.schedule != '0 21 * * 5' && inputs.job != 'morning' && inputs.job != 'scorecard'
+        run: |
+          python watcher.py
+          python setups.py
+
+      - name: Weekly scorecard
+        if: github.event.schedule == '0 21 * * 5' || inputs.job == 'scorecard'
+        run: python setups.py --scorecard
 
       - name: Save state
         if: always()
@@ -61,4 +69,5 @@ jobs:
             last_signals.json
             watcher_state.json
             calendar_cache.json
+            setups_state.json
           key: alert-state-${{ github.run_id }}
