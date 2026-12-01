@@ -61,7 +61,8 @@ jobs:
 
       - name: Chat test
         if: inputs.job == 'chattest'
-        run: python -c "from chat import ask_groq; print(ask_groq('In one sentence, what is ATR?', {'alerts': {}}, []))"
+        run: |
+          python -c "from chat import ask_groq; print(ask_groq('In one sentence, what is ATR?', dict(alerts=dict()), []))"
 
       - name: Weekly scorecard
         if: github.event.schedule == '0 21 * * 5' || inputs.job == 'scorecard'
