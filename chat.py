@@ -6,6 +6,7 @@ Commands: /help /signals /open /score /levels SYMBOL. Anything else goes to Groq
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
@@ -85,16 +86,22 @@ def ask_groq(question: str, state: dict, history: list) -> str:
                 {"role": "user", "content": question}]
     headers = {"Authorization": f"Bearer {key}"}
     model = os.environ.get("GROQ_MODEL") or DEFAULT_MODEL
-    for attempt in range(2):
+    tried = []
+    for attempt in range(3):
+        tried.append(model)
         r = requests.post(f"{GROQ_URL}/chat/completions", headers=headers, timeout=60,
                           json={"model": model, "messages": messages, "max_tokens": 400, "temperature": 0.3})
         if r.ok:
             return r.json()["choices"][0]["message"]["content"].strip()
-        if attempt == 0 and r.status_code in (400, 404):  # model retired: pick an available one
+        print(f"Groq {r.status_code} with model {model}: {r.text[:300]}", file=sys.stderr)
+        if r.status_code in (400, 404):  # retired or unsuitable model: pick a chat model that exists
             models = requests.get(f"{GROQ_URL}/models", headers=headers, timeout=20).json().get("data", [])
-            ids = [m["id"] for m in models if "llama" in m["id"] or "gpt-oss" in m["id"]]
-            if ids:
-                model = ids[0]
+            ids = [m["id"] for m in models if m.get("active", True)]
+            skip = ("guard", "whisper", "tts", "playai", "prompt", "distil", "orpheus", "compound")
+            prefer = [i for i in ids if not any(k in i.lower() for k in skip) and i not in tried]
+            prefer.sort(key=lambda i: (("gpt-oss-120b" not in i), ("70b" not in i and "versatile" not in i), i))
+            if prefer:
+                model = prefer[0]
                 continue
         return f"AI chat error ({r.status_code}). Try again later."
     return "AI chat unavailable right now."
