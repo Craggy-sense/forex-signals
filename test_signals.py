@@ -43,6 +43,20 @@ def test_backtest_has_no_lookahead():
     assert data.loc[jump_day, "strategy_ret"] == 0
 
 
+def test_stop_loss_exits_at_stop_price():
+    from backtest import run_backtest_sltp, trade_list
+    df = add_votes(add_indicators(make_prices([1.0] * 260)))
+    df["ATR"] = 0.01
+    df["High"], df["Low"] = df["Close"] + 0.002, df["Close"] - 0.002
+    df["signal"] = "WAIT"
+    df.loc[df.index[230]:, "signal"] = "BUY"
+    df.loc[df.index[240], "Low"] = 0.9  # falls through the 1.5 x ATR stop (entry 1.0 -> stop 0.985)
+    data, _ = run_backtest_sltp(df, sl_atr=1.5, tp_atr=3.0, cost=0.0)
+    trades = trade_list(data)
+    assert trades.iloc[0]["exit_reason"] == "stop-loss"
+    assert trades.iloc[0]["return"] == pytest.approx(-0.015)
+
+
 def test_costs_reduce_returns():
     df = add_votes(add_indicators(make_prices(1 + 0.05 * np.sin(np.arange(600) / 10))))
     _, free = run_backtest(df, cost=0.0)

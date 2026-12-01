@@ -28,6 +28,11 @@ SMA_FAST, SMA_SLOW = 50, 200
 RSI_PERIOD, RSI_LOW, RSI_HIGH = 14, 30, 70
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
 BUY_THRESHOLD = 2
+ATR_PERIOD = 14
+
+
+def pip_size(pair: str) -> float:
+    return 0.01 if "JPY" in pair else 0.0001
 
 
 def fetch_prices(ticker: str, period: str = "5y") -> pd.DataFrame:
@@ -63,6 +68,13 @@ def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
     out["MACD"] = ema_fast - ema_slow
     out["MACD_signal"] = out["MACD"].ewm(span=MACD_SIGNAL, adjust=False).mean()
     out["MACD_hist"] = out["MACD"] - out["MACD_signal"]
+    prev_close = close.shift()
+    true_range = pd.concat([
+        out["High"] - out["Low"],
+        (out["High"] - prev_close).abs(),
+        (out["Low"] - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    out["ATR"] = true_range.ewm(alpha=1 / ATR_PERIOD, min_periods=ATR_PERIOD, adjust=False).mean()
     return out
 
 
