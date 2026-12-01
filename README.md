@@ -39,7 +39,19 @@ Opens at http://localhost:8501.
 - `app.py`: Streamlit dashboard
 - `telegram_alerts.py`: change alerts
 
-## Automatic alerts (macOS launchd)
+## Automatic alerts (GitHub Actions, runs with your Mac off)
+`.github/workflows/alerts.yml` runs in the cloud:
+- every 15 minutes: `watcher.py` (1%+ moves, events within 30 minutes, Fed/ECB announcements, key headlines)
+- weekdays 04:00 UTC (07:00 Nairobi): signal changes + today's high-impact events
+
+Telegram details live in the repo's encrypted secrets (`gh secret set -f .env`).
+Run by hand: `gh workflow run alerts.yml -f job=watcher` (or `job=morning`).
+Scheduled runs can start a few minutes late. GitHub pauses schedules in repos with no
+activity for 60 days; re-enable under the repo's Actions tab if alerts stop.
+
+## Alternative: run on the Mac (launchd)
+Not installed by default (the cloud workflow replaces it). Copy the plists from `schedule/` to `~/Library/LaunchAgents` to use them.
+
 Two background jobs run while the Mac is awake:
 - `com.forexsignals.morning`: weekdays 07:00, sends signal changes and today's high-impact events.
 - `com.forexsignals.watcher`: every 15 minutes, alerts on 1%+ moves, events starting within 30 minutes,
