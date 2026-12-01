@@ -1,0 +1,9 @@
+.venv/
+.env
+__pycache__/
+.pytest_cache/
+logs/
+last_signals.json
+watcher_state.json
+calendar_cache.json
+schedule/*.plist
