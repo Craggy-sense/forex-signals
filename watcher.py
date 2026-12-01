@@ -214,7 +214,8 @@ def check_news(state: dict) -> list[str]:
                     or not (IMPORTANT.search(t) and RELEVANT.search(t))):
                 continue
             titles.add(key)
-            headlines.append(f"📰 {t}\n{item['link']}")
+            link = "" if "news.google.com" in item["link"] else f"\n{item['link']}"
+            headlines.append(f"📰 {t}{link}")
     alerts.extend(headlines[:MAX_HEADLINES])
 
     state["initialised"] = True
