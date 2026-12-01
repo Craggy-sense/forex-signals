@@ -2,7 +2,7 @@ name: Forex alerts
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # watcher: every 15 minutes
+    - cron: "*/5 * * * *"    # chat + setups every 5 min (news watcher every 15)
     - cron: "0 4 * * 1-5"    # morning summary: 07:00 East Africa Time (04:00 UTC), weekdays
     - cron: "0 21 * * 5"     # weekly setup scorecard: Friday 21:00 UTC
   workflow_dispatch:
@@ -24,6 +24,8 @@ jobs:
     env:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: ${{ vars.GROQ_MODEL }}
       TZ: Africa/Nairobi
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +56,7 @@ jobs:
       - name: Watcher and setup alerts
         if: github.event.schedule != '0 4 * * 1-5' && github.event.schedule != '0 21 * * 5' && inputs.job != 'morning' && inputs.job != 'scorecard'
         run: |
-          python watcher.py
+          if [ "${{ github.event_name }}" != "schedule" ] || [ $(( 10#$(date -u +%M) % 15 )) -lt 5 ]; then python watcher.py; fi
           python setups.py
 
       - name: Weekly scorecard

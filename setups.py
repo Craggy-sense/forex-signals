@@ -58,9 +58,18 @@ def send(text: str, alert_id: str | None = None):
 
 
 def handle_buttons(state: dict) -> None:
-    res = api("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates=["callback_query"])
+    res = api("getUpdates", offset=state.get("offset", 0), timeout=0, allowed_updates=["callback_query", "message"])
     for u in res.get("result", []):
         state["offset"] = u["update_id"] + 1
+        msg = u.get("message")
+        if msg and msg.get("text") and str(msg["chat"]["id"]) == str(os.environ["TELEGRAM_CHAT_ID"]):
+            from chat import reply
+            try:
+                answer = reply(msg["text"], state)
+            except Exception as exc:  # never let one bad message stop the bot
+                answer = f"Sorry, that failed: {exc}"
+            api("sendMessage", chat_id=msg["chat"]["id"], text=answer[:4000])
+            continue
         cq = u.get("callback_query")
         if not cq or str(cq["message"]["chat"]["id"]) != str(os.environ["TELEGRAM_CHAT_ID"]):
             continue
