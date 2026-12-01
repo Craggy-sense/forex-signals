@@ -43,7 +43,15 @@ CENTRAL_BANK_FEEDS = {
     "Federal Reserve": "https://www.federalreserve.gov/feeds/press_monetary.xml",
     "ECB": "https://www.ecb.europa.eu/rss/press.html",
 }
-HEADLINE_FEED = "https://www.fxstreet.com/rss/news"
+HEADLINE_FEEDS = {
+    # FXStreet blocks some cloud servers (e.g. GitHub Actions); Google News is the backup.
+    "FXStreet": "https://www.fxstreet.com/rss/news",
+    "Google News": (
+        "https://news.google.com/rss/search?q=(forex+OR+%22US+dollar%22+OR+%22central+bank%22+OR+"
+        "%22rate+decision%22+OR+ECB+OR+%22Federal+Reserve%22+OR+%22Bank+of+England%22+OR+"
+        "%22Bank+of+Japan%22)+when:1d&hl=en-US&gl=US&ceid=US:en"
+    ),
+}
 IMPORTANT = re.compile(
     r"rate decision|raises? (interest )?rates?|cuts? (interest )?rates?|rate (hike|cut)|hikes?|"
     r"holds? rates|intervention|intervene|emergency|surprise|shock|non-?farm|nfp|payrolls|"
@@ -175,24 +183,38 @@ def check_news(state: dict) -> list[str]:
     cutoff = datetime.now(timezone.utc) - timedelta(hours=6)
     alerts = []
 
+    def items(source: str, url: str) -> list[dict]:
+        try:
+            return feed_items(url)
+        except Exception as exc:  # one blocked or broken feed must not stop the rest
+            print(f"{source} feed failed: {exc}", file=sys.stderr)
+            return []
+
     for bank, url in CENTRAL_BANK_FEEDS.items():
-        for item in feed_items(url):
+        for item in items(bank, url):
             if item["id"] in seen:
                 continue
+            seen.add(item["id"])
             state["seen_news"].append(item["id"])
             recent = item["published"] is None or item["published"] >= cutoff
             if not first_run and recent:
                 alerts.append(f"🏦 {bank}: {item['title']}\n{item['link']}")
 
-    headlines = []
-    for item in feed_items(HEADLINE_FEED):
-        if item["id"] in seen:
-            continue
-        state["seen_news"].append(item["id"])
-        t = item["title"]
-        if first_run or NOISE.search(t) or not (IMPORTANT.search(t) and RELEVANT.search(t)):
-            continue
-        headlines.append(f"📰 {t}\n{item['link']}")
+    headlines, titles = [], set()
+    for source, url in HEADLINE_FEEDS.items():
+        for item in items(source, url):
+            if item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            state["seen_news"].append(item["id"])
+            t = item["title"]
+            key = re.sub(r"\W+", " ", t.lower())[:60]  # same story from two feeds
+            recent = item["published"] is None or item["published"] >= cutoff
+            if (first_run or not recent or key in titles or NOISE.search(t)
+                    or not (IMPORTANT.search(t) and RELEVANT.search(t))):
+                continue
+            titles.add(key)
+            headlines.append(f"📰 {t}\n{item['link']}")
     alerts.extend(headlines[:MAX_HEADLINES])
 
     state["initialised"] = True
