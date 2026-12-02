@@ -1,66 +1,99 @@
-# Forex Signals
+# 📈 Forex Signals: a setup-alert bot that tests itself honestly
 
-Educational BUY / SELL / WAIT signals for 8 major forex pairs, from daily Yahoo Finance data,
-with a backtest so you can see how the rules would have performed. **Not financial advice.**
+A Telegram bot for forex and gold **day traders**. It watches 9 symbols on the hourly chart,
+sends setup alerts with entry, stop loss, take profit and timing, lets you mark each one
+**TAKE** or **SKIP**, tracks every alert to its outcome, and sends a weekly scorecard, so your
+own results show what works.
 
-## How signals work
-Three indicators vote each day:
+It runs entirely on free services, with no server to maintain and nothing that needs your computer on.
 
-| Indicator | +1 (bullish) | −1 (bearish) |
-|---|---|---|
-| Trend | 50-day average above 200-day | 50-day below 200-day |
-| MACD | MACD line above its signal line | below |
-| RSI (14) | below 30 (oversold) | above 70 (overbought) |
+> **Educational tool, not financial advice.** Built for demo-account practice. Forex and gold
+> trading carry a high risk of loss.
 
-Score = sum of votes. **BUY** at +2 or more, **SELL** at −2 or less, otherwise **WAIT**.
-Change the rules in `signals.py`.
+---
 
-## Run the dashboard
-```bash
-.venv/bin/streamlit run app.py
+## What it does
+
+| Feature | Details |
+|---|---|
+| **Setup alerts** | Previous-day high/low break, LWMA 50/200 cross, RSI 70/30, round-number cross on EURUSD, GBPUSD, USDCAD, AUDUSD, NZDUSD, USDJPY, GBPJPY, GBPAUD and XAUUSD (H1) |
+| **Trade plan per alert** | Reference entry, SL = 1× ATR(14), TP = 2R, session quality, a "valid until" entry window, and a warning if high-impact news is due |
+| **Gold mode** | Spot XAU/USD prices, US dollar and 10-year yield context (tailwind or headwind), gold lot-risk warning |
+| **TAKE / SKIP buttons** | Your decisions are recorded, and outcomes (SL, TP or 24h) are tracked automatically |
+| **Weekly scorecard** | Win rate, total R and profit factor per setup, and for your TAKEs |
+| **News & events** | 1%+ moves, 30-minute warnings before high-impact events, Fed/ECB announcements, filtered headlines |
+| **Instant chat** | `/signals` `/open` `/score` `/levels EURUSD` `/size gold 15`, plus plain-English questions answered by an LLM (Groq) |
+| **Dashboard** | Streamlit app with charts, backtests, risk calculator and session times |
+
+## How it works
+
 ```
-Opens at http://localhost:8501.
-
-## Telegram alerts
-1. In Telegram, message **@BotFather**, send `/newbot`, copy the token.
-2. `cp .env.example .env` and paste the token after `TELEGRAM_BOT_TOKEN=`.
-3. Send your bot any message, then run `.venv/bin/python telegram_alerts.py --find-chat` to save your chat id.
-4. `.venv/bin/python telegram_alerts.py --test` sends a test message.
-5. `.venv/bin/python telegram_alerts.py` sends alerts for signals that changed since the last run.
-
-## Tests
-```bash
-.venv/bin/python -m pytest -q
+Telegram ──webhook──▶ Cloudflare Worker ── instant replies: commands, AI chat, TAKE/SKIP
+                             ▲  │
+                     /sync   │  ▼  decisions ⇄ summaries (KV storage)
+                             │
+cron-job.org ──every 5 min──▶ GitHub Actions ── setups.py (alerts + tracking)
+                                             └─ watcher.py (news, events, big moves)
+Data: Twelve Data (spot gold) · Yahoo Finance (forex) · ForexFactory calendar · Fed/ECB feeds · Google News
 ```
 
-## Files
-- `signals.py`: data download, indicators, votes
-- `backtest.py`: next-day execution, trading costs, stats
-- `app.py`: Streamlit dashboard
-- `telegram_alerts.py`: change alerts
+## Honest research: what didn't work
 
-## Automatic alerts (GitHub Actions, runs with your Mac off)
-`.github/workflows/alerts.yml` runs in the cloud:
-- every 15 minutes: `watcher.py` (1%+ moves, events within 30 minutes, Fed/ECB announcements, key headlines)
-- weekdays 04:00 UTC (07:00 Nairobi): signal changes + today's high-impact events
+Before building the alert bot, I backtested common day-trading strategies on **8 years of
+hourly data** (Dukascopy, 2019–2026, 9 symbols), with spreads and slippage included. Rules were
+fixed in advance, designed on 2019–2023 and tested once on unseen 2024–2026 data. The gates were
+≥100 trades, profit factor ≥1.3 and max drawdown ≤20% at 1% risk.
 
-Telegram details live in the repo's encrypted secrets (`gh secret set -f .env`).
-Run by hand: `gh workflow run alerts.yml -f job=watcher` (or `job=morning`).
-Scheduled runs can start a few minutes late. GitHub pauses schedules in repos with no
-activity for 60 days; re-enable under the repo's Actions tab if alerts stop.
+| Strategy | PF 2019–23 | PF 2024–26 (unseen) | Passed |
+|---|---|---|---|
+| London session breakout | 0.95 | 0.93 | ❌ |
+| Trend pullback (H1 RSI) | 0.78 | 0.77 | ❌ |
+| Asian range fade | 0.52 | 0.46 | ❌ |
+| New York momentum | 0.87 | 0.78 | ❌ |
+| Daily indicator vote (SMA/MACD/RSI) | n/a | n/a (lost on 6 of 8 pairs) | ❌ |
 
-## Alternative: run on the Mac (launchd)
-Not installed by default (the cloud workflow replaces it). Copy the plists from `schedule/` to `~/Library/LaunchAgents` to use them.
+**None beat trading costs.** The London breakout showed a small edge *before* costs (PF 1.11)
+that spreads wiped out. Gold-specific tests mostly broke even. That's why this project is a
+**setup-alert and journaling tool**, not a "guaranteed signals" bot: the scorecard measures what
+actually works for you. Scripts are in [`research/`](research/).
 
-Two background jobs run while the Mac is awake:
-- `com.forexsignals.morning`: weekdays 07:00, sends signal changes and today's high-impact events.
-- `com.forexsignals.watcher`: every 15 minutes, alerts on 1%+ moves, events starting within 30 minutes,
-  new Fed/ECB announcements and important FXStreet headlines (`watcher.py`).
+## Setup
 
-Logs are in `logs/`. Stop or start them:
-```bash
-launchctl bootout gui/$(id -u)/com.forexsignals.watcher
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.forexsignals.watcher.plist
-```
-Remove completely: boot both out, then delete their plists from `~/Library/LaunchAgents`.
-Keep this folder outside Documents/Desktop: macOS blocks background jobs from reading those.
+**Requirements:** Python 3.12+, a Telegram bot (@BotFather), and free accounts on
+[Groq](https://console.groq.com), [Twelve Data](https://twelvedata.com),
+[Cloudflare](https://dash.cloudflare.com) and [cron-job.org](https://cron-job.org).
+
+1. **Local**
+   ```bash
+   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+   cp .env.example .env   # add TELEGRAM_BOT_TOKEN, then:
+   .venv/bin/python telegram_alerts.py --find-chat
+   ```
+2. **GitHub secrets:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GROQ_API_KEY`,
+   `TWELVEDATA_API_KEY`, `SYNC_SECRET`, plus a repo variable `WORKER_URL`.
+3. **Cloudflare Worker** (`worker/`): `npx wrangler kv namespace create STATE`, put the id in
+   `wrangler.toml`, `npx wrangler deploy`, add the same secrets with `wrangler secret put`,
+   then `POST /setup` (with `Authorization: Bearer <SYNC_SECRET>`) to register the Telegram webhook.
+4. **Scheduler:** GitHub's built-in cron can be unreliable for new repos, so cron-job.org calls
+   `POST /repos/<you>/forex-signals/actions/workflows/alerts.yml/dispatches` with a fine-grained
+   token (Actions: read and write) and body `{"ref":"main","inputs":{"job":"watcher"}}` every
+   5 minutes (`morning` on weekdays at 07:00, `scorecard` weekly).
+
+Dashboard: `.venv/bin/streamlit run app.py` · Tests: `.venv/bin/python -m pytest -q`
+
+## Project layout
+
+| Path | Purpose |
+|---|---|
+| `setups.py` | Setup detection, alerts, timing, gold context, outcome tracking, scorecard, Worker sync |
+| `watcher.py` | News, calendar, central banks, big-move alerts |
+| `chat.py` | Commands and LLM prompt (used locally; the Worker has the live copy) |
+| `worker/` | Cloudflare Worker: Telegram webhook, commands, Groq chat, KV storage |
+| `app.py`, `signals.py`, `backtest.py` | Streamlit dashboard and daily-signal backtests |
+| `research/` | Dukascopy downloader and the strategy studies above |
+| `.github/workflows/alerts.yml` | The scheduled job (watcher, morning summary, scorecard) |
+
+## License & disclaimer
+
+For education and demo practice. No warranty. Nothing here is investment advice. Past
+performance, and backtests especially, do not predict future results.
