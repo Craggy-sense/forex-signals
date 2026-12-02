@@ -27,7 +27,14 @@ SYSTEM = (
     "is profitable or guaranteed. Explain, teach and help the user think; use the bot data below when "
     "relevant; say when you don't know. Encourage 1% risk per trade and always using a stop loss. "
     "You are not a licensed advisor: don't tell the user what to do with real money. Keep answers "
-    "short (under 150 words), plain English, suitable for Telegram."
+    "short (under 150 words), plain English, suitable for Telegram.\n"
+    "GOLD (XAUUSD) KNOWLEDGE: 1 standard lot = 100 oz, so a $1 move = $100 per lot and $1 per 0.01 lot. "
+    "Gold moves about $15-20 per hour and $80-120 per day, so on a $1000 account even 0.01 lot with a normal "
+    "stop risks 1.5-2%. Gold usually moves opposite the US dollar and US real yields; big movers are US CPI, "
+    "NFP jobs, FOMC/Fed speeches, geopolitics and central-bank buying. Most active: London open, the 15:00 "
+    "London fix and the New York open (13:30-15:00 GMT). Spreads widen around news and at rollover. The bot's "
+    "own 8-year gold backtests found no edge after costs (breakout, pullback, NY momentum about break-even; "
+    "fading moves lost badly), so stress risk control: small size, always a stop, no adding to losers."
 )
 
 
@@ -76,6 +83,49 @@ def cmd_levels(sym: str):
             f"RSI {c['rsi']:.0f} · LWMA50 {'above' if c['fast'] > c['slow'] else 'below'} LWMA200")
 
 
+def cmd_size(args: list[str]) -> str:
+    """/size SYMBOL STOP [BALANCE] [RISK%] -> lot size. Gold stop in $, forex stop in pips."""
+    if not args or len(args) < 2:
+        return "Usage: /size gold 15  (stop $15)  or  /size EURUSD 20  (stop 20 pips). Optional: balance risk%, e.g. /size gold 15 1000 1"
+    from setups import PIP, SYMBOLS, hourly
+    sym = {"GOLD": "XAUUSD", "XAU": "XAUUSD"}.get(args[0].upper(), args[0].upper().replace("/", ""))
+    try:
+        stop = float(args[1])
+        balance = float(args[2]) if len(args) > 2 else 1000.0
+        risk_pct = float(args[3]) if len(args) > 3 else 1.0
+    except ValueError:
+        return "Numbers only, e.g. /size gold 15 1000 1"
+    if sym not in SYMBOLS:
+        return f"Unknown symbol. Try: gold {' '.join(s for s in SYMBOLS if s != 'XAUUSD')}"
+    risk_usd = balance * risk_pct / 100
+
+    def last(s):
+        return float(hourly(SYMBOLS[s])["Close"].iloc[-1])
+    if sym == "XAUUSD":
+        per_lot = stop * 100  # $ per 1.00 lot for a $stop move
+        unit = f"${stop:g} stop"
+    else:
+        pip_val = 100_000 * PIP.get(sym, 0.0001)  # in quote currency
+        quote = sym[3:]
+        if quote == "USD":
+            usd_per_pip = pip_val
+        elif sym.startswith("USD"):
+            usd_per_pip = pip_val / last(sym)
+        elif quote == "JPY":
+            usd_per_pip = pip_val / last("USDJPY")
+        else:  # e.g. GBPAUD -> AUD to USD
+            usd_per_pip = pip_val * last(quote + "USD")
+        per_lot = stop * usd_per_pip
+        unit = f"{stop:g}-pip stop"
+    lots = risk_usd / per_lot
+    min_risk = per_lot * 0.01
+    msg = (f"{sym}, {unit}, ${balance:,.0f} account, {risk_pct:g}% risk = ${risk_usd:,.2f}\n"
+           f"➡️ Size: {lots:.3f} lots (0.01 lot risks ${min_risk:,.2f})")
+    if lots < 0.01:
+        msg += f"\n⚠️ Below the 0.01 minimum: the smallest trade risks {100 * min_risk / balance:.1f}% of the account. Use a tighter stop or skip."
+    return msg
+
+
 def ask_groq(question: str, state: dict, history: list) -> str:
     key = os.environ.get("GROQ_API_KEY")
     if not key:
@@ -119,6 +169,8 @@ def reply(text: str, state: dict) -> str:
         return cmd_open(state)
     if cmd == "/score":
         return scorecard(state)
+    if cmd == "/size":
+        return cmd_size(t.split()[1:])
     if cmd == "/levels":
         parts = t.split()
         return cmd_levels(parts[1]) if len(parts) > 1 else "Usage: /levels EURUSD"

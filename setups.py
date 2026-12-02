@@ -33,7 +33,7 @@ HERE = Path(__file__).parent
 STATE = HERE / "setups_state.json"
 SYMBOLS = {"EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDCAD": "USDCAD=X", "AUDUSD": "AUDUSD=X",
            "NZDUSD": "NZDUSD=X", "USDJPY": "USDJPY=X", "GBPJPY": "GBPJPY=X", "GBPAUD": "GBPAUD=X",
-           "XAUUSD": "GC=F"}  # gold = COMEX futures on Yahoo; levels differ slightly from spot
+           "XAUUSD": "GC=F"}  # gold: Twelve Data spot XAU/USD when a key is set, else Yahoo futures
 PIP = {"USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1}
 ROUND_STEP = {"USDJPY": 1.0, "GBPJPY": 1.0, "XAUUSD": 50.0}
 NAMES = {"PDH": "Previous-day high break", "PDL": "Previous-day low break", "MA": "LWMA 50/200 cross",
@@ -89,10 +89,33 @@ def lwma(s: pd.Series, n: int) -> pd.Series:
     return s.rolling(n).apply(lambda x: x @ w / w.sum(), raw=True)
 
 
+def twelvedata_hourly(symbol: str) -> pd.DataFrame:
+    """Spot hourly candles from Twelve Data (free key). Raises if unavailable."""
+    key = os.environ.get("TWELVEDATA_API_KEY")
+    if not key:
+        raise RuntimeError("no TWELVEDATA_API_KEY")
+    r = requests.get("https://api.twelvedata.com/time_series", timeout=30, params={
+        "symbol": symbol, "interval": "1h", "outputsize": 600, "timezone": "UTC", "apikey": key})
+    js = r.json()
+    if js.get("status") != "ok":
+        raise RuntimeError(js.get("message", "Twelve Data error"))
+    d = pd.DataFrame(js["values"]).astype({"open": float, "high": float, "low": float, "close": float})
+    d.index = pd.to_datetime(d.pop("datetime")).dt.tz_localize("UTC")
+    d = d.rename(columns=str.title)[["Open", "High", "Low", "Close"]].sort_index()
+    return d
+
+
 def hourly(ticker: str) -> pd.DataFrame:
-    d = yf.Ticker(ticker).history(period="1mo", interval="1h", auto_adjust=False)
-    d = d[["Open", "High", "Low", "Close"]].dropna()
-    d.index = d.index.tz_convert("UTC")
+    d = None
+    if ticker == "GC=F":  # gold: prefer real spot XAU/USD (matches HFM) over Yahoo futures
+        try:
+            d = twelvedata_hourly("XAU/USD")
+        except Exception as exc:
+            print(f"Twelve Data unavailable ({exc}); using Yahoo gold futures", file=sys.stderr)
+    if d is None:
+        d = yf.Ticker(ticker).history(period="1mo", interval="1h", auto_adjust=False)
+        d = d[["Open", "High", "Low", "Close"]].dropna()
+        d.index = d.index.tz_convert("UTC")
     now = datetime.now(timezone.utc)
     d = d[d.index + timedelta(hours=1) <= now]  # closed candles only
     pc = d["Close"].shift()
@@ -181,6 +204,22 @@ def timing_note(sym: str, closed_at: pd.Timestamp) -> str:
     return f"{session}{news}\n{window}"
 
 
+def gold_context(side: int) -> str:
+    """What usually drives gold: US dollar and US yields (gold tends to move opposite both)."""
+    try:
+        lines = []
+        for name, tk in (("US dollar index", "DX-Y.NYB"), ("US 10y yield", "^TNX")):
+            d = yf.Ticker(tk).history(period="5d", interval="1d")["Close"].dropna()
+            chg = d.iloc[-1] / d.iloc[-2] - 1
+            helps = (chg < 0) == (side > 0)  # falling USD/yields help gold BUYs
+            amount = f"{abs(d.iloc[-1] - d.iloc[-2]) * 100:.0f} bp" if "yield" in name else f"{abs(chg):.2%}"
+            lines.append(f"{name} {'up' if chg > 0 else 'down'} {amount} today: "
+                         f"{'tailwind ✅' if helps else 'headwind ⚠️'} for this {'BUY' if side > 0 else 'SELL'}")
+        return "🥇 " + "\n🥇 ".join(lines)
+    except Exception:
+        return ""
+
+
 # ---------- tracking ----------
 def update_outcomes(state: dict, sym: str, d: pd.DataFrame, notify) -> None:
     for aid, a in state["alerts"].items():
@@ -267,6 +306,8 @@ def main() -> None:
                 text = (f"{'🟢 BUY' if side > 0 else '🔴 SELL'} setup · {sym} H1 · {NAMES[code]}\n{detail}\n"
                         f"Ref entry {c:.5g} · SL {sl:.5g} ({atr / pip:.0f} pips) · TP {tp:.5g} (2R)\n"
                         f"{timing_note(sym, last + timedelta(hours=1))}\n"
+                        + (f"{gold_context(side)}\n🥇 Gold risk: 0.01 lot = ${atr:.0f} at this stop. Check /size before trading\n"
+                           if sym == "XAUUSD" else "") +
                         f"ID {aid}\nYour call: TAKE or SKIP. Setup alert, not advice.")
                 if args.dry_run:
                     print(text, "\n")
