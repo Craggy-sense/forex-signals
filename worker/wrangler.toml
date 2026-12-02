@@ -1,0 +1,7 @@
+name = "fxsignals-bot"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "b0fdbf38c2b34235b88fa7982098a7e0"
