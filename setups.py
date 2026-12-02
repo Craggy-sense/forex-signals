@@ -140,7 +140,21 @@ def hourly(ticker: str) -> pd.DataFrame:
     dn = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
     d["rsi"] = 100 - 100 / (1 + up / dn)
     d["fast"], d["slow"] = lwma(d["Close"], 50), lwma(d["Close"], 200)
+    d["sma200"] = d["Close"].rolling(200).mean()
     return d
+
+
+def trend_note(d: pd.DataFrame, side: int) -> tuple[str, int]:
+    """H1 trend vs the alert direction. Returns (line, alignment: 1 with, -1 against, 0 mixed)."""
+    c = d.iloc[-1]
+    votes = np.sign(c["Close"] - c["sma200"]) + np.sign(c["fast"] - c["slow"])
+    trend = 1 if votes == 2 else -1 if votes == -2 else 0
+    if trend == 0:
+        return "🟡 H1 trend mixed (price vs SMA200 and LWMA 50/200 disagree)", 0
+    word = "up" if trend > 0 else "down"
+    if trend == side:
+        return f"✅ With the H1 trend ({word}: price {'above' if trend > 0 else 'below'} SMA200, LWMA50 {'>' if trend > 0 else '<'} LWMA200)", 1
+    return f"⚠️ Counter-trend: H1 trend is {word}. Riskier; many traders skip these", -1
 
 
 def setups_on_last(sym: str, d: pd.DataFrame) -> list[tuple[str, int, str]]:
@@ -272,6 +286,11 @@ def scorecard(state: dict) -> str:
     taken = df[df.get("decision", pd.Series(dtype=str)) == "TAKE"] if "decision" in df else df.iloc[0:0]
     if len(taken):
         lines.append(f"Your TAKEs: {line(taken)}")
+    if "trend" in df:
+        for val, label in ((1, "With-trend"), (-1, "Counter-trend"), (0, "Mixed-trend")):
+            g = df[df["trend"] == val]
+            if len(g):
+                lines.append(f"{label}: {line(g)}")
     for code, g in df.groupby("code"):
         lines.append(f"• {NAMES[code]}: {line(g)}")
     lines.append("Reference SL/TP only; demo practice, not advice.")
@@ -320,10 +339,11 @@ def main() -> None:
                 if key in state.setdefault("seen", []) and not args.dry_run:
                     continue
                 c, atr, pip = d["Close"].iloc[-1], d["atr"].iloc[-1], PIP.get(sym, 0.0001)
+                tnote, align = trend_note(d, side)
                 sl, tp = c - side * atr, c + side * 2 * atr
                 text = (f"{'🟢 BUY' if side > 0 else '🔴 SELL'} setup · {sym} H1 · {NAMES[code]}\n{detail}\n"
                         f"Ref entry {c:.5g} · SL {sl:.5g} ({atr / pip:.0f} pips) · TP {tp:.5g} (2R)\n"
-                        f"{timing_note(sym, last + timedelta(hours=1))}\n"
+                        f"{tnote}\n{timing_note(sym, last + timedelta(hours=1))}\n"
                         + (f"{gold_context(side)}\n🥇 Gold risk: 0.01 lot = ${atr:.0f} at this stop. Check /size before trading\n"
                            if sym == "XAUUSD" else "") +
                         f"ID {aid}\nYour call: TAKE or SKIP. Setup alert, not advice.")
@@ -332,7 +352,7 @@ def main() -> None:
                     continue
                 state["seen"].append(key)
                 state["alerts"][aid] = {"sym": sym, "code": code, "side": side, "bar": last.isoformat(),
-                                        "entry": c, "sl": sl, "tp": tp, "result": None}
+                                        "entry": c, "sl": sl, "tp": tp, "result": None, "trend": align}
                 send(text, aid)
         state["last_bar"] = bar.isoformat()
 
