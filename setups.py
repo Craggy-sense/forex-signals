@@ -140,6 +140,47 @@ def setups_on_last(sym: str, d: pd.DataFrame) -> list[tuple[str, int, str]]:
     return out
 
 
+# ---------- timing ----------
+LOCAL_TZ = "Africa/Nairobi"
+
+
+def timing_note(sym: str, closed_at: pd.Timestamp) -> str:
+    """Session quality, freshness, news risk and an entry window in the user's time."""
+    now = pd.Timestamp.now(tz="UTC")
+    h = now.hour
+    if 12 <= h < 16:
+        session = "🟢 London–New York overlap: most active, tight spreads"
+    elif 7 <= h < 12:
+        session = "🟢 London session: active"
+    elif 16 <= h < 21:
+        session = "🟡 New York afternoon: moves slowing"
+    elif h >= 21 or h < 1:
+        session = "🔴 Late session / rollover: wide spreads, best avoided"
+    else:
+        session = "🟡 Asian session: quieter, wider spreads"
+
+    valid_until = closed_at + pd.Timedelta(hours=1)  # setup is fresh until the next candle closes
+    news = ""
+    try:
+        from watcher import calendar, high_impact
+        ccys = {"USD"} if sym == "XAUUSD" else {sym[:3], sym[3:]}
+        for e in high_impact(calendar()):
+            t = pd.Timestamp(e["when"]).tz_convert("UTC")
+            if e["country"] in ccys and now <= t <= valid_until:
+                mins = int((t - now).total_seconds() // 60)
+                news = f"\n🔴 High-impact {e['country']} news in {mins} min ({e['title']}): consider waiting"
+                valid_until = min(valid_until, t - pd.Timedelta(minutes=15))
+                break
+    except Exception:
+        pass
+
+    age = int((now - closed_at).total_seconds() // 60)
+    local = valid_until.tz_convert(LOCAL_TZ)
+    window = (f"⏱ Window: now until {local:%H:%M} (your time) · candle closed {age} min ago"
+              if valid_until > now else "⏱ Window closed: skip or wait for the next setup")
+    return f"{session}{news}\n{window}"
+
+
 # ---------- tracking ----------
 def update_outcomes(state: dict, sym: str, d: pd.DataFrame, notify) -> None:
     for aid, a in state["alerts"].items():
@@ -225,7 +266,8 @@ def main() -> None:
                 sl, tp = c - side * atr, c + side * 2 * atr
                 text = (f"{'🟢 BUY' if side > 0 else '🔴 SELL'} setup · {sym} H1 · {NAMES[code]}\n{detail}\n"
                         f"Ref entry {c:.5g} · SL {sl:.5g} ({atr / pip:.0f} pips) · TP {tp:.5g} (2R)\n"
-                        f"{last:%d %b %H:%M} GMT · ID {aid}\nYour call: TAKE or SKIP. Setup alert, not advice.")
+                        f"{timing_note(sym, last + timedelta(hours=1))}\n"
+                        f"ID {aid}\nYour call: TAKE or SKIP. Setup alert, not advice.")
                 if args.dry_run:
                     print(text, "\n")
                     continue
