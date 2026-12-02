@@ -83,6 +83,20 @@ def handle_buttons(state: dict) -> None:
             reply_markup={"inline_keyboard": [[{"text": f"Marked: {label}", "callback_data": "noop|x"}]]})
 
 
+def sync(state: dict, push: bool = False) -> None:
+    """Exchange data with the Cloudflare Worker: get TAKE/SKIP decisions, optionally push summaries."""
+    body = {}
+    if push:
+        from chat import cmd_open, cmd_signals
+        body["snapshot"] = {"signals": cmd_signals(state), "open": cmd_open(state), "score": scorecard(state)}
+    r = requests.post(os.environ["WORKER_URL"].rstrip("/") + "/sync", json=body, timeout=20,
+                      headers={"Authorization": f"Bearer {os.environ['SYNC_SECRET']}"})
+    r.raise_for_status()
+    for aid, label in r.json().get("decisions", {}).items():
+        if aid in state["alerts"]:
+            state["alerts"][aid]["decision"] = label
+
+
 # ---------- data and indicators ----------
 def lwma(s: pd.Series, n: int) -> pd.Series:
     w = np.arange(1, n + 1, dtype=float)
@@ -277,8 +291,12 @@ def main() -> None:
     if args.scorecard:
         out(scorecard(state))
         return
+    use_worker = bool(os.environ.get("WORKER_URL") and os.environ.get("SYNC_SECRET"))
     if not args.dry_run:
-        handle_buttons(state)
+        try:
+            sync(state) if use_worker else handle_buttons(state)
+        except Exception as exc:
+            print(f"sync/buttons failed: {exc}", file=sys.stderr)
 
     now = datetime.now(timezone.utc)
     bar = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
@@ -319,6 +337,11 @@ def main() -> None:
         state["last_bar"] = bar.isoformat()
 
     if not args.dry_run:
+        if use_worker:
+            try:
+                sync(state, push=True)
+            except Exception as exc:
+                print(f"sync push failed: {exc}", file=sys.stderr)
         state["seen"] = state.get("seen", [])[-2000:]
         STATE.write_text(json.dumps(state))
 

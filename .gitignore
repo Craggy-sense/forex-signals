@@ -9,3 +9,5 @@ calendar_cache.json
 schedule/*.plist
 data/
 setups_state.json
+.wrangler/
+node_modules/
