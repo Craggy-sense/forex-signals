@@ -59,7 +59,7 @@ jobs:
       - name: Watcher and setup alerts
         if: github.event.schedule != '0 4 * * 1-5' && github.event.schedule != '0 21 * * 5' && inputs.job != 'morning' && inputs.job != 'scorecard' && inputs.job != 'chattest'
         run: |
-          if [ "${{ github.event_name }}" != "schedule" ] || [ $(( 10#$(date -u +%M) % 15 )) -lt 5 ]; then python watcher.py; fi
+          if [ "${{ github.event_name }}" != "schedule" ] || [ $(( 10#$(date -u +%M) % 15 )) -lt 5 ]; then python watcher.py || echo "watcher failed, continuing"; fi
           python setups.py
 
       - name: Chat test

@@ -44,8 +44,14 @@ MAX_HOURS = 24
 # ---------- telegram ----------
 def api(method: str, **payload):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
-    r = requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=20)
-    return r.json()
+    for attempt in range(4):  # retry brief network errors
+        try:
+            return requests.post(f"https://api.telegram.org/bot{token}/{method}", json=payload, timeout=20).json()
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            import time
+            time.sleep(3 * (attempt + 1))
 
 
 def send(text: str, alert_id: str | None = None):

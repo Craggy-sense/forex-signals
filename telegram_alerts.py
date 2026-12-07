@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -72,11 +73,18 @@ def send(text: str) -> None:
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
         sys.exit("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env (see .env.example).")
-    r = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat_id, "text": text},
-        timeout=20,
-    )
+    for attempt in range(4):  # retry brief network errors (connection resets, timeouts)
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": text},
+                timeout=20,
+            )
+            break
+        except requests.RequestException:
+            if attempt == 3:
+                raise
+            time.sleep(3 * (attempt + 1))
     if not r.ok:
         sys.exit(f"Telegram error {r.status_code}: {r.text}")
 
