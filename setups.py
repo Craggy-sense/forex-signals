@@ -35,6 +35,9 @@ SYMBOLS = {"EURUSD": "EURUSD=X", "GBPUSD": "GBPUSD=X", "USDCAD": "USDCAD=X", "AU
            "NZDUSD": "NZDUSD=X", "USDJPY": "USDJPY=X", "GBPJPY": "GBPJPY=X", "GBPAUD": "GBPAUD=X",
            "XAUUSD": "GC=F"}  # gold: Twelve Data spot XAU/USD when a key is set, else Yahoo futures
 PIP = {"USDJPY": 0.01, "GBPJPY": 0.01, "XAUUSD": 0.1}
+# Typical spreads in pips, same as the research backtests
+SPREAD = {"EURUSD": 1.0, "GBPUSD": 1.5, "USDCAD": 2.0, "AUDUSD": 1.2, "NZDUSD": 1.8,
+          "USDJPY": 1.2, "GBPJPY": 3.0, "GBPAUD": 3.5, "XAUUSD": 3.0}
 ROUND_STEP = {"USDJPY": 1.0, "GBPJPY": 1.0, "XAUUSD": 50.0}
 NAMES = {"PDH": "Previous-day high break", "PDL": "Previous-day low break", "MA": "LWMA 50/200 cross",
          "RSI": "RSI extreme", "ROUND": "Round-number cross"}
@@ -271,35 +274,59 @@ def update_outcomes(state: dict, sym: str, d: pd.DataFrame, notify) -> None:
             elif hours >= MAX_HOURS:
                 a["result"], a["how"] = side * (b["Close"] - entry) / risk, "24h"
             if a["result"] is not None:
+                a["closed"] = ts.isoformat()
                 if a.get("decision") == "TAKE":
                     icon = "✅" if a["result"] > 0 else "❌"
                     notify(f"{icon} {aid}: {a['how']} {a['result']:+.2f}R")
                 break
 
 
+def cost_r(a) -> float:
+    """Spread + 0.5 pip slippage, as a fraction of the alert's stop distance (R)."""
+    return (SPREAD[a["sym"]] + 0.5) * PIP.get(a["sym"], 0.0001) / abs(a["entry"] - a["sl"])
+
+
+def finished(state: dict) -> pd.DataFrame:
+    """Every finished alert, taken or not, with net R after costs, in closing order."""
+    rows = [{**a, "net": a["result"] - cost_r(a), "closed": pd.Timestamp(a.get("closed", a["bar"]))}
+            for a in state["alerts"].values() if a["result"] is not None]
+    return pd.DataFrame(rows).sort_values("closed", kind="stable") if rows else pd.DataFrame()
+
+
+def paper_account(net: pd.Series, start: float = 1000.0) -> tuple[float, float]:
+    """Balance and max drawdown if every alert risked 1% (exact sizing, ignores the 0.01-lot minimum)."""
+    equity = pd.concat([pd.Series([start]), start * (1 + 0.01 * net).cumprod()])
+    return float(equity.iloc[-1]), float((equity / equity.cummax() - 1).min())
+
+
 def scorecard(state: dict) -> str:
-    since = datetime.now(timezone.utc) - timedelta(days=7)
-    done = [a for a in state["alerts"].values() if a["result"] is not None and pd.Timestamp(a["bar"]) >= since]
-    if not done:
-        return "📊 Weekly scorecard: no finished alerts this week."
-    df = pd.DataFrame(done)
+    df = finished(state)
+    if df.empty:
+        return "📊 Scorecard: no finished alerts yet."
 
     def line(g):
-        w, l = g[g["result"] > 0]["result"].sum(), -g[g["result"] <= 0]["result"].sum()
+        w, l = g.loc[g["net"] > 0, "net"].sum(), -g.loc[g["net"] <= 0, "net"].sum()
         pf = f"{w / l:.2f}" if l else "∞"
-        return f"{len(g)} alerts, win {100 * (g['result'] > 0).mean():.0f}%, total {g['result'].sum():+.1f}R, PF {pf}"
-    lines = ["📊 Weekly scorecard (last 7 days, R = risk units)", f"All alerts: {line(df)}"]
-    taken = df[df.get("decision", pd.Series(dtype=str)) == "TAKE"] if "decision" in df else df.iloc[0:0]
-    if len(taken):
-        lines.append(f"Your TAKEs: {line(taken)}")
+        return f"{len(g)} alerts, win {100 * (g['net'] > 0).mean():.0f}%, {g['net'].sum():+.1f}R, PF {pf}"
+
+    week = df[df["closed"] >= datetime.now(timezone.utc) - timedelta(days=7)]
+    balance, drawdown = paper_account(df["net"])
+    first = pd.to_datetime(df["bar"], utc=True).min()
+    lines = ["📊 Scorecard (automatic paper trades, after spread)",
+             f"Last 7 days: {line(week) if len(week) else 'nothing finished'}",
+             f"Since {first:%d %b}: {line(df)}",
+             f"💼 Paper account: $1,000 → ${balance:,.0f} at 1% risk (worst drop {100 * drawdown:.0f}%)"]
+    if "decision" in df and (df["decision"] == "TAKE").any():
+        lines.append(f"Your TAKEs: {line(df[df['decision'] == 'TAKE'])}")
+    lines.append("\nAll-time by setup:")
+    lines += [f"• {NAMES[code]}: {line(g)}" for code, g in df.groupby("code")]
+    lines.append("\nAll-time by pair:")
+    lines += [f"• {sym}: {line(g)}" for sym, g in df.groupby("sym")]
     if "trend" in df:
-        for val, label in ((1, "With-trend"), (-1, "Counter-trend"), (0, "Mixed-trend")):
-            g = df[df["trend"] == val]
-            if len(g):
-                lines.append(f"{label}: {line(g)}")
-    for code, g in df.groupby("code"):
-        lines.append(f"• {NAMES[code]}: {line(g)}")
-    lines.append("Reference SL/TP only; demo practice, not advice.")
+        lines.append("\nAll-time by trend:")
+        lines += [f"• {label}: {line(df[df['trend'] == v])}" for v, label in
+                  ((1, "With-trend"), (-1, "Counter-trend"), (0, "Mixed")) if (df["trend"] == v).any()]
+    lines.append("\nUnder ~100 alerts per line is mostly luck. Demo practice, not advice.")
     return "\n".join(lines)
 
 

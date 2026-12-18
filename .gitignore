@@ -11,3 +11,4 @@ data/
 setups_state.json
 .wrangler/
 node_modules/
+research/setups_backtest_trades.csv

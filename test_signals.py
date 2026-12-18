@@ -62,3 +62,17 @@ def test_costs_reduce_returns():
     _, free = run_backtest(df, cost=0.0)
     _, costly = run_backtest(df, cost=0.001)
     assert costly["total_return"] < free["total_return"]
+
+
+def test_paper_trading_subtracts_costs_and_compounds():
+    import setups
+    base = {"sym": "EURUSD", "code": "RSI", "side": 1, "bar": "2026-12-02T10:00:00+00:00",
+            "entry": 1.1000, "sl": 1.0985, "tp": 1.1030, "trend": 1}
+    state = {"alerts": {"a": {**base, "result": 2.0}, "b": {**base, "result": -1.0}, "c": {**base, "result": None}}}
+    df = setups.finished(state)  # 15-pip stop, 1.5 pips of cost -> 0.1R per trade
+    assert list(df["net"]) == pytest.approx([1.9, -1.1])
+    balance, drawdown = setups.paper_account(df["net"])
+    assert balance == pytest.approx(1000 * 1.019 * 0.989)
+    assert drawdown == pytest.approx(-0.011)
+    assert "Paper account" in setups.scorecard(state)
+    assert "no finished" in setups.scorecard({"alerts": {}})
