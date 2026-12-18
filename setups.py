@@ -21,6 +21,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -355,6 +356,42 @@ def scorecard(state: dict) -> str:
     return "\n".join(lines)
 
 
+DAILY_HOUR = 18  # UTC = 21:00 in Nairobi
+
+
+def daily_report(state: dict, now: datetime) -> tuple[str, list[dict]]:
+    """Results of paper trades closed since the last report, and the records to mark as told."""
+    first = "daily" not in state  # on the very first report, don't replay old history
+    df = finished(state)
+    alerts = [a for a in state["alerts"].values() if a["result"] is not None and not a.get("told")]
+    watch = [t for t in state.get("leads", {}).values() if not t.get("told")]
+    show = [a for a in alerts if not first or pd.Timestamp(a.get("closed", a["bar"])) >= now - timedelta(hours=24)]
+    show_watch = [t for t in watch if not first or t["day"] >= (now - timedelta(days=1)).date().isoformat()]
+    show.sort(key=lambda a: a.get("closed", a["bar"]))
+
+    def row(sym, side, name, net):
+        return f"{'✅' if net > 0 else '❌'} {sym} {'BUY' if side > 0 else 'SELL'} {name} {net:+.1f}R"
+
+    nets = [a["result"] - cost_r(a) for a in show]
+    lines = [f"📒 Paper trades, {now.astimezone(ZoneInfo(LOCAL_TZ)):%a %d %b}"]
+    if show:
+        won = sum(n > 0 for n in nets)
+        after = paper_account(df["net"])[0]
+        before = after / float(np.prod([1 + 0.01 * n for n in nets]))
+        lines += [f"{len(show)} closed: {won} won, {len(show) - won} lost, {sum(nets):+.1f}R",
+                  f"💼 Account: ${before:,.0f} → ${after:,.0f} (pretend money)", ""]
+        lines += [row(a["sym"], a["side"], NAMES[a["code"]], n) for a, n in list(zip(show, nets))[-40:]]
+        if len(show) > 40:
+            lines.append(f"(latest 40 of {len(show)})")
+    else:
+        lines.append("No trades closed since the last report.")
+    if show_watch:
+        lines += ["", "👀 Watchlist:"] + [row(t["sym"], t["side"], t["lead"], t["net"]) for t in show_watch]
+    running = sum(a["result"] is None for a in state["alerts"].values())
+    lines += ["", f"{running} still running. 1R = the 1% risked on a trade. Totals: /score"]
+    return "\n".join(lines), alerts + watch
+
+
 # ---------- main ----------
 def main() -> None:
     ap = argparse.ArgumentParser()
@@ -416,6 +453,14 @@ def main() -> None:
         if not args.dry_run:
             leads.update(state)
         state["last_bar"] = bar.isoformat()
+
+    today = now.date().isoformat()
+    if not args.dry_run and now.weekday() < 5 and now.hour >= DAILY_HOUR and state.get("daily") != today:
+        text, told = daily_report(state, now)
+        if send(text).get("ok"):  # if Telegram refuses it, try again on the next run
+            state["daily"] = today
+            for record in told:
+                record["told"] = True
 
     if not args.dry_run:
         if use_worker:

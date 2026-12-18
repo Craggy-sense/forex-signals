@@ -105,3 +105,23 @@ def test_learning_uses_only_finished_trades_and_turns_negative_after_mistakes():
     assert learner.rating("MA", "EURUSD") == 0  # a different setup is not blamed
     overlapping = [(0, 100, "RSI", "EURUSD", -1.0), (50, 120, "RSI", "EURUSD", 2.0)]
     assert learn.replay(overlapping, {})[0] == [0.0, 0.0]  # first trade still open when the second fires
+
+
+def test_daily_report_lists_new_results_once():
+    import datetime as dt
+    import setups
+    now = dt.datetime(2026, 12, 18, 18, 5, tzinfo=dt.timezone.utc)
+    base = {"sym": "EURUSD", "code": "RSI", "side": 1, "bar": "2026-12-18T10:00:00+00:00", "entry": 1.1, "sl": 1.0985,
+            "tp": 1.103, "trend": 1, "closed": "2026-12-18T12:00:00+00:00"}
+    old = {**base, "bar": "2026-12-10T10:00:00+00:00", "closed": "2026-12-10T12:00:00+00:00", "result": -1.0}
+    state = {"alerts": {"old": old, "win": {**base, "result": 2.0}, "loss": {**base, "side": -1, "result": -1.0},
+                        "open": {**base, "result": None}},
+             "leads": {"x": {"sym": "XAUUSD", "lead": "big-move follow", "side": -1, "day": "2026-12-17", "net": -1.06}}}
+    text, told = setups.daily_report(state, now)
+    assert "2 closed: 1 won, 1 lost, +0.8R" in text and "1 still running" in text
+    assert "$989 → $997" in text and "✅ EURUSD BUY RSI extreme +1.9R" in text and "❌ XAUUSD SELL big-move follow -1.1R" in text
+    for record in told:
+        record["told"] = True
+    state["daily"] = "2026-12-18"
+    assert "No trades closed" in setups.daily_report(state, now + dt.timedelta(days=3))[0]
+    print(text)
