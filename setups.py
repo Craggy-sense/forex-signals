@@ -27,6 +27,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+import leads
+import learn
 from telegram_alerts import load_env
 
 HERE = Path(__file__).parent
@@ -112,13 +114,13 @@ def lwma(s: pd.Series, n: int) -> pd.Series:
     return s.rolling(n).apply(lambda x: x @ w / w.sum(), raw=True)
 
 
-def twelvedata_hourly(symbol: str) -> pd.DataFrame:
+def twelvedata_hourly(symbol: str, bars: int = 600) -> pd.DataFrame:
     """Spot hourly candles from Twelve Data (free key). Raises if unavailable."""
     key = os.environ.get("TWELVEDATA_API_KEY")
     if not key:
         raise RuntimeError("no TWELVEDATA_API_KEY")
     r = requests.get("https://api.twelvedata.com/time_series", timeout=30, params={
-        "symbol": symbol, "interval": "1h", "outputsize": 600, "timezone": "UTC", "apikey": key})
+        "symbol": symbol, "interval": "1h", "outputsize": bars, "timezone": "UTC", "apikey": key})
     js = r.json()
     if js.get("status") != "ok":
         raise RuntimeError(js.get("message", "Twelve Data error"))
@@ -288,7 +290,8 @@ def cost_r(a) -> float:
 
 def finished(state: dict) -> pd.DataFrame:
     """Every finished alert, taken or not, with net R after costs, in closing order."""
-    rows = [{**a, "net": a["result"] - cost_r(a), "closed": pd.Timestamp(a.get("closed", a["bar"]))}
+    rows = [{**a, "net": a["result"] - cost_r(a), "closed": pd.Timestamp(a["closed"]) if "closed" in a
+             else pd.Timestamp(a["bar"]) + timedelta(hours=MAX_HOURS)}  # older alerts: latest possible close
             for a in state["alerts"].values() if a["result"] is not None]
     return pd.DataFrame(rows).sort_values("closed", kind="stable") if rows else pd.DataFrame()
 
@@ -297,6 +300,16 @@ def paper_account(net: pd.Series, start: float = 1000.0) -> tuple[float, float]:
     """Balance and max drawdown if every alert risked 1% (exact sizing, ignores the 0.01-lot minimum)."""
     equity = pd.concat([pd.Series([start]), start * (1 + 0.01 * net).cumprod()])
     return float(equity.iloc[-1]), float((equity / equity.cummax() - 1).min())
+
+
+def learning(state: dict) -> tuple[pd.Series, learn.Learner]:
+    """Rating each finished alert had when it fired, and everything learned up to now."""
+    df = finished(state)
+    if df.empty:
+        return pd.Series(dtype=float), learn.Learner()
+    opened = pd.to_datetime(df["bar"], utc=True) + timedelta(hours=1)
+    ratings, learner = learn.replay(list(zip(opened, df["closed"], df["code"], df["sym"], df["net"])))
+    return pd.Series(ratings, index=df.index), learner
 
 
 def scorecard(state: dict) -> str:
@@ -326,6 +339,18 @@ def scorecard(state: dict) -> str:
         lines.append("\nAll-time by trend:")
         lines += [f"• {label}: {line(df[df['trend'] == v])}" for v, label in
                   ((1, "With-trend"), (-1, "Counter-trend"), (0, "Mixed")) if (df["trend"] == v).any()]
+    ratings, learner = learning(state)
+    good = df[ratings > 0]
+    lines.append("\n🧠 Learning (rates each alert from past results):")
+    lines.append(f"• Only 👍 alerts: {line(good)}, $1,000 → ${paper_account(good['net'])[0]:,.0f}" if len(good)
+                 else "• No alert has earned a 👍 yet")
+    seen = sorted(((learner.rating(*k), k, learner.n[k]) for k in learner.n if isinstance(k, tuple) and learner.n[k] >= 5),
+                  reverse=True)
+    for title, picks in (("Doing best", seen[:2]), ("Biggest mistakes", seen[::-1][:2])):
+        if len(seen) >= 4:
+            lines.append(f"• {title}: " + "; ".join(f"{sym} {NAMES[code]} ({learner.total[(code, sym)]:+.1f}R in {n})"
+                                                   for _, (code, sym), n in picks))
+    lines.append("\n" + leads.summary(state))
     lines.append("\nUnder ~100 alerts per line is mostly luck. Demo practice, not advice.")
     return "\n".join(lines)
 
@@ -354,6 +379,7 @@ def main() -> None:
     bar = (now - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     trading = now.weekday() < 5 and 1 <= bar.hour < 22
     if args.dry_run or (trading and state.get("last_bar") != bar.isoformat()):
+        learner = learning(state)[1]
         for sym, ticker in SYMBOLS.items():
             try:
                 d = hourly(ticker)
@@ -376,7 +402,7 @@ def main() -> None:
                 sl, tp = c - side * atr, c + side * 2 * atr
                 text = (f"{'🟢 BUY' if side > 0 else '🔴 SELL'} setup · {sym} H1 · {NAMES[code]}\n{detail}\n"
                         f"Ref entry {c:.5g} · SL {sl:.5g} ({atr / pip:.0f} pips) · TP {tp:.5g} (2R)\n"
-                        f"{tnote}\n{timing_note(sym, last + timedelta(hours=1))}\n"
+                        f"{learn.label(learner.rating(code, sym))}\n{tnote}\n{timing_note(sym, last + timedelta(hours=1))}\n"
                         + (f"{gold_context(side)}\n🥇 Gold risk: 0.01 lot = ${atr:.0f} at this stop. Check /size before trading\n"
                            if sym == "XAUUSD" else "") +
                         f"ID {aid}\nYour call: TAKE or SKIP. Setup alert, not advice.")
@@ -387,6 +413,8 @@ def main() -> None:
                 state["alerts"][aid] = {"sym": sym, "code": code, "side": side, "bar": last.isoformat(),
                                         "entry": c, "sl": sl, "tp": tp, "result": None, "trend": align}
                 send(text, aid)
+        if not args.dry_run:
+            leads.update(state)
         state["last_bar"] = bar.isoformat()
 
     if not args.dry_run:

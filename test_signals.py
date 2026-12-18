@@ -76,3 +76,32 @@ def test_paper_trading_subtracts_costs_and_compounds():
     assert drawdown == pytest.approx(-0.011)
     assert "Paper account" in setups.scorecard(state)
     assert "no finished" in setups.scorecard({"alerts": {}})
+
+
+def test_lead_big_move_follow_enters_after_13h_and_exits_at_20h():
+    import datetime as dt
+    import leads
+    idx = pd.date_range("2026-01-05", "2026-02-06 23:00", freq="h", tz="UTC")  # London = UTC in winter
+    d = pd.DataFrame({"Open": 100.0, "High": 100.5, "Low": 99.5, "Close": 100.0}, index=idx)  # daily ATR = 1
+    day = idx.normalize() == pd.Timestamp("2026-02-05", tz="UTC")
+    d.loc[day & (idx.hour == 13), ["High", "Close"]] = 101.0
+    late = day & (idx.hour >= 14)
+    d.loc[late, ["Open", "High", "Low", "Close"]] = [101.0, 101.6, 100.9, 101.5]
+    d.loc[day & (idx.hour == 20), "Open"] = 101.5
+    got = [t for t in leads.lead_trades("XAUUSD", d, cost=0.05, start=dt.date(2026, 2, 5)) if t["day"] == "2026-02-05"
+           and t["lead"] == "big-move follow"]
+    assert len(got) == 1 and got[0]["side"] == 1
+    assert got[0]["net"] == pytest.approx((0.5 - 0.05) / 0.5)  # +0.5 move, 0.5 stop, minus cost
+    open_day = d[d.index < "2026-02-05 18:00+00:00"]  # trade still running: not recorded yet
+    assert not [t for t in leads.lead_trades("XAUUSD", open_day, 0.05, dt.date(2026, 2, 5)) if t["lead"] == "big-move follow"]
+
+
+def test_learning_uses_only_finished_trades_and_turns_negative_after_mistakes():
+    import learn
+    losses = [(i * 10, i * 10 + 5, "RSI", "EURUSD", -1.0) for i in range(30)]
+    ratings, learner = learn.replay(losses, {})
+    assert ratings[0] == 0 and ratings[1] < 0 and ratings[29] < ratings[1]
+    assert learner.rating("RSI", "EURUSD") < learner.rating("RSI", "GBPUSD") < 0  # same setup, other pair: milder
+    assert learner.rating("MA", "EURUSD") == 0  # a different setup is not blamed
+    overlapping = [(0, 100, "RSI", "EURUSD", -1.0), (50, 120, "RSI", "EURUSD", 2.0)]
+    assert learn.replay(overlapping, {})[0] == [0.0, 0.0]  # first trade still open when the second fires
